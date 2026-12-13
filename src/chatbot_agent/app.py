@@ -157,10 +157,21 @@ def chat_node(state : ChatState):
         *state["messages"]
     ]
 
-    response = model_with_tools.invoke(messages)
+    decision = interrupt({
+        "type" : "approval",
+        "reason" : "Model is about to make a tool call",
+        "question" : state["messsages"][-1].content,
+        "instruction" : "Do you approve the model's tool call?"
+    })
 
-    return {"messages": [response]}
+    if decision['approved'] == 'no':
+        return {'messages': [AIMessage(content="Tool call rejected by user")]}
 
+    else:
+        response = model_with_tools.invoke(messages)
+        return {"messages": [response]}
+
+        
 tool_node = ToolNode(tools)
 
 
