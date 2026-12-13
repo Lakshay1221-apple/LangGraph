@@ -1,16 +1,16 @@
 from langgraph.graph import StateGraph, START, END
 from typing import TypedDict, Annotated
-from langchain_core.messages import BaseMessage, HumanMessage, SystemMessage
-from langchain.models import init_chat_model
+from langchain_core.messages import BaseMessage, HumanMessage, SystemMessage, AIMessage
+from langchain.chat_models import init_chat_model
 from dotenv import load_dotenv
-from langgraph.checkpoint.sqlite import SqliteSaver
+from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.graph.message import add_messages
-import sqlite3
 from langgraph.prebuilt import ToolNode, tools_condition
-from langchain_tavily import TavilySearch
 from langchain_core.tools import tool
 import math
 import requests
+import uuid
+import streamlit as st
 from langchain_community.document_loaders import PyPDFLoader
 from langchain_text_splitters import RecursiveCharacterTextSplitter
 from langchain_google_genai import GoogleGenerativeAIEmbeddings
@@ -67,6 +67,7 @@ def get_stock_price(symbol : str) -> dict :
     return r.json()
 
 tools = [calculator, get_stock_price]
+model_with_tools = model.bind_tools(tools)
 
 class ChatState(TypedDict):
     messages : Annotated[list[BaseMessage], add_messages]
@@ -103,27 +104,33 @@ def chat_node(state : ChatState):
         *state["messages"]
     ]
 
-    response = model.invoke(messages)
+    response = model_with_tools.invoke(messages)
 
     return {"messages": [response]}
 
 tool_node = ToolNode(tools)
 
 
-conn = sqlite3.connect(database="chatbot.db", check_same_thread=False)
-checkpoint = SqliteSaver(conn)
+@st.cache_resource
+def get_chatbot():
+    checkpoint = InMemorySaver()
 
-graph = StateGraph(ChatState)
+    graph = StateGraph(ChatState)
 
-graph.add_node('chat_node', chat_node)
-graph.add_node('tools', tool_node)
+    graph.add_node('chat_node', chat_node)
+    graph.add_node('tools', tool_node)
 
-#add edges
-graph.add_edge(START, 'chat_node')
-graph.add_conditional_edges("chat_node",tools_condition)
-graph.add_edge('tools', 'chat_node')
+    #add edges
+    graph.add_edge(START, 'chat_node')
+    graph.add_conditional_edges("chat_node", tools_condition)
+    graph.add_edge('tools', 'chat_node')
 
-chatbot = graph.compile(checkpointer=checkpoint)
+    chatbot = graph.compile(checkpointer=checkpoint)
+    return chatbot, checkpoint
+
+
+chatbot, checkpoint = get_chatbot()
+
 
 def get_all_threads():
     all_threads = set()
@@ -131,6 +138,109 @@ def get_all_threads():
         all_threads.add(ckpt.config['configurable']['thread_id'])
 
     return list(all_threads)
+
+
+
+def generate_thread_id():
+    return str(uuid.uuid4())
+
+
+def add_thread(thread_id):
+    if thread_id not in st.session_state["chat_threads"]:
+        st.session_state["chat_threads"].append(thread_id)
+
+
+def reset_chat():
+    thread_id = generate_thread_id()
+    st.session_state["thread_id"] = thread_id
+    add_thread(thread_id)
+    st.session_state["message_history"] = []
+
+
+def load_conversation(thread_id):
+    state = chatbot.get_state(config={"configurable": {"thread_id": thread_id}})
+    return state.values.get("messages", [])
+
+
+def _extract_text(content):
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        return "".join(
+            part.get("text", "") if isinstance(part, dict) else str(part)
+            for part in content
+        )
+    return str(content)
+
+
+
+if "message_history" not in st.session_state:
+    st.session_state["message_history"] = []
+
+if "chat_threads" not in st.session_state:
+    st.session_state["chat_threads"] = get_all_threads()
+
+if "thread_id" not in st.session_state:
+    st.session_state["thread_id"] = generate_thread_id()
+
+add_thread(st.session_state["thread_id"])
+
+
+st.sidebar.title("LangGraph Chatbot")
+
+if st.sidebar.button("New Chat"):
+    reset_chat()
+    st.rerun()
+
+st.sidebar.header("My Conversations")
+
+for thread_id in st.session_state["chat_threads"][::-1]:
+    is_active = thread_id == st.session_state["thread_id"]
+    label = f"▶ {thread_id[:8]}..." if is_active else f"{thread_id[:8]}..."
+    if st.sidebar.button(label, key=f"thread_{thread_id}"):
+        st.session_state["thread_id"] = thread_id
+        messages = load_conversation(thread_id)
+
+        temp_messages = []
+        for msg in messages:
+            if isinstance(msg, HumanMessage):
+                temp_messages.append({"role": "user", "content": _extract_text(msg.content)})
+            elif isinstance(msg, AIMessage) and msg.content:
+                temp_messages.append({"role": "assistant", "content": _extract_text(msg.content)})
+
+        st.session_state["message_history"] = temp_messages
+        st.rerun()
+
+
+
+st.title("Agentic Chatbot")
+
+for message in st.session_state["message_history"]:
+    with st.chat_message(message["role"]):
+        st.markdown(message["content"])
+
+user_input = st.chat_input("Type here...")
+
+if user_input:
+    st.session_state["message_history"].append({"role": "user", "content": user_input})
+    with st.chat_message("user"):
+        st.markdown(user_input)
+
+    config = {"configurable": {"thread_id": st.session_state["thread_id"]}}
+
+    with st.chat_message("assistant"):
+        try:
+            response = chatbot.invoke(
+                {"messages": [HumanMessage(content=user_input)]},
+                config=config,
+            )
+            ai_message = _extract_text(response["messages"][-1].content)
+            st.markdown(ai_message)
+            st.session_state["message_history"].append(
+                {"role": "assistant", "content": ai_message}
+            )
+        except Exception as e:
+            st.error(f"Request failed (check API key): {e}")
 
 
 
