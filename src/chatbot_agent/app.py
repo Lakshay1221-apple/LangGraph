@@ -35,9 +35,62 @@ model = init_chat_model(
     
 )
 
+embeddings = GoogleGenerativeAIEmbeddings(
+    model = "gemini-embedding-001"
+)
+
+def ingest_rag_document(file_path):
+    DB_PATH = "faiss_db"
+    loader = PyPDFLoader(file_path)
+    docs = loader.load()
+    splitter = RecursiveCharacterTextSplitter(chunk_size=1000, chunk_overlap=200)
+    chunks = splitter.split_documents(docs)
+    vector_store = FAISS.from_documents(chunks, embeddings)
+    vector_store.save_local(DB_PATH)
+
+
+def get_retriver():
+    DB_PATH = "faiss_db"
+    vector_store = FAISS.load_local(
+        folder_path = DB_PATH,
+        embedding = embeddings,
+        allow_dangerous_deserialization=True
+    )
+
+    retriver = vector_store.as_retriever(
+        search_type = "similarity",
+        search_kwargs = {"k": 3}
+    )
+
+    return retriver 
+
+#rag_tool 
+@tool 
+def rag_tool(query: str) -> str:
+
+    """Retrieves relevant information from the uploaded PDF or document using a RAG approach and returns the answer as a string."""
+    retriver = get_retriver()
+    documents = retriver.invoke(query)
+
+    if not documents:
+        return "No relevant information found in the uploaded document."
+
+    formatted_documents = []
+
+    for index , document in enumerate(documents, start = 1):
+        source = document.metadata.get("source", "Unknown Source")
+        page = document.metadata.get("page", "Unknown Page")
+        formatted_documents.append(
+            f"Document {index} \n",
+            f"Source:{source}",
+            f"Page {page}",
+            f"Content: {document.page_content}\n")
+
+    return "\n".join(formatted_documents)
+
+
 @tool 
 def calculator(expression : str) -> str:
-
     """Evaluates a mathematical expression and returns the result as a string."""
 
     try : 
@@ -66,7 +119,7 @@ def get_stock_price(symbol : str) -> dict :
     r = requests.get(url)
     return r.json()
 
-tools = [calculator, get_stock_price]
+tools = [calculator, get_stock_price, rag_tool]
 model_with_tools = model.bind_tools(tools)
 
 class ChatState(TypedDict):
