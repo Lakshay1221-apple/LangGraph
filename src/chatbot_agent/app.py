@@ -17,7 +17,7 @@ from langchain_community.vectorstores import FAISS
 from langchain_google_genai import GoogleGenerativeAIEmbeddings
 import os 
 from typing import Any
-from langgraph.types import interrupt, Command
+from langgraph.types import interrupt, Command 
 
 
 load_dotenv()
@@ -87,7 +87,7 @@ def rag_tool(query: str) -> str:
             f"Content: {document.page_content}\n")
 
     return "\n".join(formatted_documents)
-
+ 
 
 @tool 
 def calculator(expression : str) -> str:
@@ -150,7 +150,8 @@ def chat_node(state : ChatState):
             "If the user asks about a PDF but no document is available, ask them to upload a PDF. "
             "After receiving a tool result, provide a clear and helpful final answer."
         )
-    )
+    ) 
+
 
     messages = [
         system_message,
@@ -260,7 +261,7 @@ st.sidebar.header("My Conversations")
 
 for thread_id in st.session_state["chat_threads"][::-1]:
     is_active = thread_id == st.session_state["thread_id"]
-    label = f"▶ {thread_id[:8]}..." if is_active else f"{thread_id[:8]}..."
+    label = f" {thread_id[:8]}..." if is_active else f"{thread_id[:8]}..."
     if st.sidebar.button(label, key=f"thread_{thread_id}"):
         st.session_state["thread_id"] = thread_id
         messages = load_conversation(thread_id)
